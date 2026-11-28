@@ -410,7 +410,9 @@ def snapshot() -> dict:
     packets_per_second, protocols = traffic_stats(since, include_demo=demo_mode)
     devices = manager.status()
     history_since = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
-    analytics = device_statistics(history_since, include_demo=demo_mode)
+    analytics = device_statistics(
+        history_since, include_demo=demo_mode, rate_since_timestamp=since, rate_seconds=1,
+    )
     return {
         "packets_per_second": packets_per_second,
         "protocols": protocols,

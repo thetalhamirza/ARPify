@@ -75,8 +75,9 @@ def traffic_stats(
 
 def device_statistics(
     since_timestamp: str, history_seconds: int = 60, include_demo: bool = False,
+    rate_since_timestamp: str | None = None, rate_seconds: int = 1,
 ) -> dict[str, Any]:
-    """Return compact per-address byte rates, totals, protocols, and chart buckets."""
+    """Return per-address byte rates, totals, protocols, and chart buckets."""
     with connect() as connection:
         demo_clause = "" if include_demo else " WHERE session_id != 'demo'"
         recent_where = " WHERE timestamp >= ?" + ("" if include_demo else " AND session_id != 'demo'")
@@ -87,6 +88,10 @@ def device_statistics(
         recent = connection.execute(
             "SELECT src, dst, size, protocol FROM traffic_events" + recent_where,
             (since_timestamp,),
+        ).fetchall()
+        rate_recent = connection.execute(
+            "SELECT src, dst, size FROM traffic_events" + recent_where,
+            (rate_since_timestamp or since_timestamp,),
         ).fetchall()
         history = connection.execute(
             """SELECT strftime('%Y-%m-%dT%H:%M:%S', timestamp) AS bucket,
@@ -106,15 +111,19 @@ def device_statistics(
                 "download_bps": 0, "protocols": {},
             })
             device[key] += size
-    window = max(1, history_seconds)
     for row in recent:
         size, protocol = int(row["size"]), str(row["protocol"])
         source = devices.setdefault(str(row["src"]), {"upload_total": 0, "download_total": 0, "upload_bps": 0, "download_bps": 0, "protocols": {}})
         destination = devices.setdefault(str(row["dst"]), {"upload_total": 0, "download_total": 0, "upload_bps": 0, "download_bps": 0, "protocols": {}})
-        source["upload_bps"] += size / window
-        destination["download_bps"] += size / window
         source["protocols"][protocol] = source["protocols"].get(protocol, 0) + size
         destination["protocols"][protocol] = destination["protocols"].get(protocol, 0) + size
+    rate_window = max(1, rate_seconds)
+    for row in rate_recent:
+        size = int(row["size"])
+        source = devices.setdefault(str(row["src"]), {"upload_total": 0, "download_total": 0, "upload_bps": 0, "download_bps": 0, "protocols": {}})
+        destination = devices.setdefault(str(row["dst"]), {"upload_total": 0, "download_total": 0, "upload_bps": 0, "download_bps": 0, "protocols": {}})
+        source["upload_bps"] += size / rate_window
+        destination["download_bps"] += size / rate_window
     return {
         "devices": devices,
         "history": [{"timestamp": str(row["bucket"]) + "Z", "bytes": int(row["bytes"])} for row in history],
