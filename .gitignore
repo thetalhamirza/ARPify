@@ -6,6 +6,10 @@ __pycache__/
 # Generated lab artefacts: packet captures and logs may contain network metadata.
 logs/
 
+# Local working instructions and context.
+AGENTS.md
+CONTEXT.md
+
 # Local editor / OS files
 .DS_Store
 .vscode/
