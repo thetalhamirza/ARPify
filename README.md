@@ -36,7 +36,7 @@ The physical test is intentionally explicit: identify the hotspot interface and 
    sudo .venv/bin/python -m dashboard.backend.app
    ```
 
-   Visit <http://127.0.0.1:5000>. In **Lab setup**, select the hotspot interface from the active-interface list; its IPv4 CIDR is detected automatically. The dashboard only accepts that interface's subnet (or a narrower subnet) for scanning and sessions. Then click **Scan network**. The device table displays at most 10 hosts per page. Select the hotspot phone as the gateway, enable **Spoof** independently for one or more owned test devices, and use each row's Allow/Limit/Block controls.
+   Visit <http://127.0.0.1:5050>. In **Lab setup**, select the hotspot interface from the active-interface list; its IPv4 CIDR is detected automatically. The dashboard only accepts that interface's subnet (or a narrower subnet) for scanning and sessions. Then click **Scan network**. Select the hotspot phone as the gateway, enable **Spoof** independently for one or more owned test devices, and use each row's Allow/Limit/Block controls. Set `ARPIFY_DASHBOARD_PORT` before launch if port 5050 is unavailable.
 
    Each spoof checkbox starts an independent capture/spoofer. Turning it off requests corrective ARP replies. Sessions automatically expire after 10 minutes by default (`ARPIFY_SESSION_TIMEOUT_SECONDS` can change this), and **Stop all & restore ARP** ends every active session immediately. The dashboard reference-counts the shared IP-forwarding setting and restores its original value after the final device stops. Each device receives distinct PF/dummynet resources and a separate PCAP under `logs/captures/`.
 

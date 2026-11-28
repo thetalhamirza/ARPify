@@ -26,7 +26,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from attack.discovery import discover  # noqa: E402
 from attack.paths import CONTROL_DIR, TRAFFIC_LOG_PATH, ensure_log_dir  # noqa: E402
 from attack.spoofer import set_ip_forwarding  # noqa: E402
-from attack.state import write_json  # noqa: E402
+from attack.state import read_json, write_json  # noqa: E402
 from attack.throttle import ControlState, MacPfEnforcer, set_state  # noqa: E402
 from attack.traffic_store import (  # noqa: E402
     add_event, available_protocols, clear_events, connect, device_statistics, event_count,
@@ -37,6 +37,12 @@ FRONTEND_DIR = PROJECT_ROOT / "dashboard" / "frontend"
 app = Flask(__name__, static_folder=str(FRONTEND_DIR), static_url_path="")
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 SESSION_TIMEOUT_SECONDS = max(60, int(os.environ.get("ARPIFY_SESSION_TIMEOUT_SECONDS", "600")))
+try:
+    DASHBOARD_PORT = int(os.environ.get("ARPIFY_DASHBOARD_PORT", "5050"))
+except ValueError as error:
+    raise RuntimeError("ARPIFY_DASHBOARD_PORT must be a valid TCP port number.") from error
+if not 1 <= DASHBOARD_PORT <= 65535:
+    raise RuntimeError("ARPIFY_DASHBOARD_PORT must be between 1 and 65535.")
 demo_mode = False
 
 
@@ -79,6 +85,7 @@ class DeviceRuntime:
     interface: str
     slot: int
     control_path: Path
+    ready_path: Path
     process: subprocess.Popen
     mode: str = "allow"
     rate_kbps: int = 800
@@ -140,8 +147,9 @@ class DeviceSessionManager:
             except subprocess.TimeoutExpired:
                 runtime.process.kill()
                 runtime.process.wait(timeout=2)
+        runtime.ready_path.unlink(missing_ok=True)
 
-    def start(self, interface: str, victim: str, gateway: str, mac: str = "") -> dict:
+    def start(self, interface: str, victim: str, gateway: str, mac: str = "", gateway_mac: str = "") -> dict:
         with self.lock:
             if hasattr(os, "geteuid") and os.geteuid() != 0:
                 raise RuntimeError("Restart the dashboard with sudo before starting lab sessions.")
@@ -154,16 +162,20 @@ class DeviceSessionManager:
             ensure_log_dir()
             slot = self._free_slot()
             control_path = CONTROL_DIR / f"{victim.replace('.', '-')}.json"
+            ready_path = CONTROL_DIR / f"{victim.replace('.', '-')}.ready.json"
+            ready_path.unlink(missing_ok=True)
             state = set_state("allow", 800, control_path)
             log_handle = (PROJECT_ROOT / "logs" / "lab_runner.log").open("a", encoding="utf-8")
             command = [sys.executable, "-m", "attack.lab_runner", "--interface", interface,
                        "--victim", victim, "--gateway", gateway, "--parent-pid", str(os.getpid()),
-                       "--external-forwarding"]
+                       "--external-forwarding", "--ready-path", str(ready_path)]
             if re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", mac):
                 command.extend(("--victim-mac", mac.lower()))
+            if re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", gateway_mac):
+                command.extend(("--gateway-mac", gateway_mac.lower()))
             process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=log_handle,
                                        stderr=subprocess.STDOUT, start_new_session=True)
-            runtime = DeviceRuntime(victim, mac, gateway, interface, slot, control_path, process,
+            runtime = DeviceRuntime(victim, mac, gateway, interface, slot, control_path, ready_path, process,
                                     started_at=datetime.now(timezone.utc))
             try:
                 if platform.system() == "Darwin":
@@ -178,9 +190,21 @@ class DeviceSessionManager:
                         command, cwd=PROJECT_ROOT, stdout=log_handle,
                         stderr=subprocess.STDOUT, start_new_session=True,
                     )
-                time.sleep(0.25)
-                if process.poll() is not None:
-                    raise RuntimeError(f"Spoofing process for {victim} exited during startup.")
+                # A phone can take two 2-second ARP attempts to wake after a scan.
+                # Leave enough time for both endpoints before treating startup as failed.
+                deadline = time.monotonic() + 12
+                ready: dict = {}
+                while time.monotonic() < deadline:
+                    ready = read_json(ready_path, {})
+                    if ready.get("ready") is True:
+                        break
+                    if ready.get("ready") is False:
+                        raise RuntimeError(str(ready.get("error") or "Spoofing could not start."))
+                    if process.poll() is not None:
+                        raise RuntimeError(f"Spoofing process for {victim} exited during startup.")
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("Spoofing startup timed out. Re-scan and confirm the victim and gateway are active.")
                 if runtime.linux_enforcer is not None and runtime.linux_enforcer.poll() is not None:
                     raise RuntimeError(f"Traffic control for {victim} exited during startup.")
                 self.devices[victim] = runtime
@@ -529,11 +553,18 @@ def start_device(victim: str):
             raise ValueError("A valid interface is required.")
         detected = interface_ipv4_network(interface)
         require_allowed_network(detected.network, detected.network)
-        if victim not in detected.network or gateway not in detected.network:
+        if ipaddress.IPv4Address(victim) not in detected.network or ipaddress.IPv4Address(gateway) not in detected.network:
             raise ValueError("Victim and gateway must be on the approved interface subnet.")
-        return jsonify(manager.start(interface, victim, gateway, str(body.get("mac", ""))))
+        return jsonify(manager.start(
+            interface, victim, gateway, str(body.get("mac", "")), str(body.get("gateway_mac", "")),
+        ))
     except (ValueError, RuntimeError) as error:
         return jsonify({"error": str(error)}), 400
+    except Exception as error:
+        app.logger.exception("Unexpected failure while starting session for %s", victim)
+        return jsonify({
+            "error": f"Session start failed ({type(error).__name__}): {error or 'see dashboard terminal'}"
+        }), 500
 
 
 @app.post("/api/devices/<victim>/stop")
@@ -543,6 +574,11 @@ def stop_device(victim: str):
         return jsonify(manager.stop(victim))
     except (ValueError, RuntimeError) as error:
         return jsonify({"error": str(error)}), 400
+    except Exception as error:
+        app.logger.exception("Unexpected failure while stopping session for %s", victim)
+        return jsonify({
+            "error": f"Session stop failed ({type(error).__name__}): {error or 'see dashboard terminal'}"
+        }), 500
 
 
 @app.post("/api/devices/<victim>/control")
@@ -555,6 +591,11 @@ def control_device(victim: str):
         ))
     except (TypeError, ValueError, RuntimeError) as error:
         return jsonify({"error": str(error)}), 400
+    except Exception as error:
+        app.logger.exception("Unexpected traffic-control failure for %s", victim)
+        return jsonify({
+            "error": f"Traffic control failed ({type(error).__name__}): {error or 'see dashboard terminal'}"
+        }), 500
 
 
 @app.post("/api/sessions/stop-all")
@@ -616,5 +657,5 @@ def broadcaster() -> None:
 if __name__ == "__main__":
     ensure_log_dir()
     socketio.start_background_task(broadcaster)
-    print("Dashboard: http://127.0.0.1:5000")
-    socketio.run(app, host="127.0.0.1", port=5000, debug=False)
+    print(f"Dashboard: http://127.0.0.1:{DASHBOARD_PORT}")
+    socketio.run(app, host="127.0.0.1", port=DASHBOARD_PORT, debug=False)

@@ -13,6 +13,7 @@ from pathlib import Path
 from attack.intercept import TrafficCapture
 from attack.paths import CAPTURE_DIR
 from attack.spoofer import ArpSpoofer
+from attack.state import write_json
 
 
 def stop_if_parent_exits(spoofer: ArpSpoofer, parent_pid: int) -> None:
@@ -39,18 +40,21 @@ def main() -> None:
     parser.add_argument("--victim", required=True)
     parser.add_argument("--gateway", required=True)
     parser.add_argument("--victim-mac", default="", help="MAC observed during the immediately preceding lab scan")
+    parser.add_argument("--gateway-mac", default="", help="Gateway MAC observed during the immediately preceding lab scan")
     parser.add_argument("--filter", help="Optional capture BPF; defaults to traffic for the selected pair")
     parser.add_argument("--interval", type=float, default=2.0)
     parser.add_argument("--parent-pid", type=int, help="Dashboard PID; stops the session if it exits")
     parser.add_argument("--external-forwarding", action="store_true",
                         help="Dashboard owns the shared forwarding setting")
     parser.add_argument("--pcap-path", type=Path)
+    parser.add_argument("--ready-path", type=Path,
+                        help="Dashboard-owned file set only after spoofing and capture startup succeed")
     arguments = parser.parse_args()
     # Each managed victim receives its own filtered capture and PCAP file.
     capture_filter = arguments.filter or f"host {arguments.victim}"
     session_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     spoofer = ArpSpoofer(arguments.interface, arguments.victim, arguments.gateway, arguments.interval,
-                          victim_mac=arguments.victim_mac.lower())
+                          victim_mac=arguments.victim_mac.lower(), gateway_mac=arguments.gateway_mac.lower())
     signal.signal(signal.SIGINT, lambda *_: setattr(spoofer, "running", False))
     signal.signal(signal.SIGTERM, lambda *_: setattr(spoofer, "running", False))
     pcap_path = arguments.pcap_path or CAPTURE_DIR / f"{session_id}_{arguments.victim.replace('.', '-')}.pcap"
@@ -66,8 +70,15 @@ def main() -> None:
             traceback.print_exc()
             spoofer.running = False
 
-    spoofer.start()
+    try:
+        spoofer.start()
+    except Exception as error:
+        if arguments.ready_path:
+            write_json(arguments.ready_path, {"ready": False, "error": str(error)})
+        raise
     threading.Thread(target=run_capture, name="traffic-capture", daemon=True).start()
+    if arguments.ready_path:
+        write_json(arguments.ready_path, {"ready": True})
     if arguments.parent_pid:
         threading.Thread(target=stop_if_parent_exits, args=(spoofer, arguments.parent_pid),
                          name="dashboard-watchdog", daemon=True).start()

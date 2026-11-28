@@ -31,12 +31,6 @@
         <p class="hint" id="setup-message">The dashboard only scans and starts sessions on the selected interface's active subnet. Sessions stop automatically after 10 minutes unless configured otherwise.</p>
       </section>
 
-      <section class="panel analytics-panel">
-        <div class="feed-title"><div><h2>Traffic statistics</h2><span>Rolling 60-second rates · all stored traffic totals</span></div></div>
-        <div class="analytics-grid"><article class="chart-card"><p>Recent lab traffic</p><canvas id="traffic-chart" width="700" height="160" aria-label="Recent traffic chart"></canvas></article><article class="protocol-card"><p>Selected device protocols</p><div id="protocol-distribution">No traffic selected.</div></article></div>
-        <div class="table-wrap stats-wrap"><table class="stats-table"><thead><tr><th>Device</th><th>Upload rate</th><th>Download rate</th><th>Uploaded</th><th>Downloaded</th><th>Protocol bytes</th></tr></thead><tbody id="device-stats"><tr><td colspan="6">Traffic rates appear as packets are logged.</td></tr></tbody></table></div>
-      </section>
-
       <section class="panel devices-panel">
         <div class="feed-title">
           <div><h2>Discovered devices</h2><span id="device-count">Scan to discover devices</span></div>
@@ -47,10 +41,15 @@
         </div>
         <div class="device-table-wrap">
           <table class="device-table">
-            <thead><tr><th>View</th><th>Spoof</th><th>Device details</th><th>Speed (kbps)</th><th>Traffic mode</th><th>Status</th></tr></thead>
-            <tbody id="device-rows"><tr><td colspan="6">Scan the lab network to populate this table.</td></tr></tbody>
+            <thead><tr><th>View</th><th>Spoof</th><th>Device details</th><th>Live traffic</th><th>Limit (kbps)</th><th>Traffic mode</th><th>Status</th></tr></thead>
+            <tbody id="device-rows"><tr><td colspan="7">Scan the lab network to populate this table.</td></tr></tbody>
           </table>
         </div>
+      </section>
+
+      <section class="panel analytics-panel">
+        <div class="feed-title"><div><h2>Traffic statistics</h2><span>Rolling 60-second history and selected-device protocol distribution</span></div></div>
+        <div class="analytics-grid"><article class="chart-card"><p>Recent lab traffic</p><canvas id="traffic-chart" width="700" height="160" aria-label="Recent traffic chart"></canvas></article><article class="protocol-card"><p>Selected device protocols</p><div id="protocol-distribution">No traffic selected.</div></article></div>
       </section>
 
       <section class="panel feed">
