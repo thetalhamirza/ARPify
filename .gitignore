@@ -1,0 +1,11 @@
+# Python tooling
+__pycache__/
+*.py[cod]
+.venv/
+
+# Generated lab artefacts: packet captures and logs may contain network metadata.
+logs/
+
+# Local editor / OS files
+.DS_Store
+.vscode/

@@ -1,0 +1,111 @@
+.identity-hints {
+  display: block;
+  color: #6c6c6c;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: .7rem;
+  line-height: 1.35;
+  margin-top: 5px;
+  max-width: 300px;
+}
+
+.device-identity .identity-hints {
+  margin-top: 0;
+}
+
+.device-identity small {
+  margin-top: 7px;
+}
+
+.header-actions,
+.device-tools {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.setup-fields.multi-setup {
+  align-items: end;
+}
+
+.setup-fields.multi-setup label {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.setup-fields.multi-setup input,
+.setup-fields.multi-setup select,
+.setup-fields.multi-setup #scan {
+  height: 40px;
+  margin: 8px 0 0;
+}
+
+.device-search {
+  display: block;
+  width: min(310px, 32vw);
+}
+
+.device-search span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.device-search input {
+  width: 100%;
+  height: 38px;
+  margin: 0;
+}
+
+.log-filters {
+  display: grid;
+  grid-template-columns: minmax(150px, 220px) minmax(230px, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+  margin: 14px 0;
+}
+
+.log-filters label {
+  display: block;
+  color: #6c6c6c;
+  font-size: .72rem;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+
+.log-filters input,
+.log-filters select {
+  width: 100%;
+  height: 38px;
+  margin: 7px 0 0;
+  padding: 8px 10px;
+  border: 1px solid #111;
+  background: #fff;
+}
+
+.log-filters button {
+  height: 38px;
+}
+
+@media (max-width: 760px) {
+  .header-actions,
+  .device-tools {
+    width: 100%;
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .device-search {
+    width: 100%;
+  }
+
+  .log-filters {
+    grid-template-columns: 1fr;
+  }
+}

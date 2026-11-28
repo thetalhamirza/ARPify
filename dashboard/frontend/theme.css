@@ -1,0 +1,41 @@
+:root[data-theme="dark"] {
+  --ink: #f2f2f2;
+  --muted: #ababab;
+  --line: #3b3b3b;
+  --paper: #121212;
+  color-scheme: dark;
+}
+
+:root[data-theme="dark"] button,
+:root[data-theme="dark"] .button-link,
+:root[data-theme="dark"] input,
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] .setup input,
+:root[data-theme="dark"] .setup select,
+:root[data-theme="dark"] .log-filters input,
+:root[data-theme="dark"] .log-filters select {
+  color: var(--ink);
+  background: var(--paper);
+  border-color: var(--ink);
+}
+
+:root[data-theme="dark"] th {
+  background: var(--paper);
+}
+
+:root[data-theme="dark"] .badge.live,
+:root[data-theme="dark"] button.active,
+:root[data-theme="dark"] button:hover,
+:root[data-theme="dark"] button.primary,
+:root[data-theme="dark"] .button-link:hover,
+:root[data-theme="dark"] .gateway-tag {
+  color: var(--paper);
+  background: var(--ink);
+}
+
+:root[data-theme="dark"] .identity-hints,
+:root[data-theme="dark"] .device-table td small,
+:root[data-theme="dark"] .log-filters label,
+:root[data-theme="dark"] .network-address {
+  color: var(--muted);
+}

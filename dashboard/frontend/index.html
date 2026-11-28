@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ARPify Lab Monitor</title>
+    <link rel="stylesheet" href="/style.css?v=15">
+    <link rel="stylesheet" href="/identity.css?v=3">
+    <link rel="stylesheet" href="/theme.css?v=1">
+  </head>
+  <body>
+    <header>
+      <div><p class="eyebrow">CS3001 · controlled lab</p><h1>ARPify Monitor</h1></div>
+      <div class="header-actions"><button id="theme-toggle" type="button" aria-pressed="false">Dark mode</button><div id="connection" class="badge">CONNECTING</div></div>
+    </header>
+    <main>
+      <section class="metrics" aria-label="Lab status">
+        <article><p>Selected device PPS</p><strong id="pps">0</strong></article>
+        <article><p>Active spoofers</p><strong id="active-count">0</strong></article>
+        <article><p>Viewing traffic</p><strong id="selected-device">NONE</strong></article>
+      </section>
+
+      <section class="panel setup">
+        <div class="feed-title"><h2>Lab setup</h2><span id="session-status">NO ACTIVE DEVICES</span></div>
+        <div class="setup-fields multi-setup">
+          <label>Interface<select id="interface"><option value="">Loading interfaces…</option></select></label>
+          <label>Hotspot CIDR<input id="network" placeholder="Detected automatically" autocomplete="off"></label>
+          <label>Gateway / hotspot<select id="gateway"><option value="">Scan first</option></select></label>
+          <button id="scan">Scan network</button><button id="demo-mode" type="button">Load demo mode</button><button id="stop-all" class="danger" type="button">Stop all & restore ARP</button>
+        </div>
+        <p class="hint" id="setup-message">The dashboard only scans and starts sessions on the selected interface's active subnet. Sessions stop automatically after 10 minutes unless configured otherwise.</p>
+      </section>
+
+      <section class="panel analytics-panel">
+        <div class="feed-title"><div><h2>Traffic statistics</h2><span>Rolling 60-second rates · all stored traffic totals</span></div></div>
+        <div class="analytics-grid"><article class="chart-card"><p>Recent lab traffic</p><canvas id="traffic-chart" width="700" height="160" aria-label="Recent traffic chart"></canvas></article><article class="protocol-card"><p>Selected device protocols</p><div id="protocol-distribution">No traffic selected.</div></article></div>
+        <div class="table-wrap stats-wrap"><table class="stats-table"><thead><tr><th>Device</th><th>Upload rate</th><th>Download rate</th><th>Uploaded</th><th>Downloaded</th><th>Protocol bytes</th></tr></thead><tbody id="device-stats"><tr><td colspan="6">Traffic rates appear as packets are logged.</td></tr></tbody></table></div>
+      </section>
+
+      <section class="panel devices-panel">
+        <div class="feed-title">
+          <div><h2>Discovered devices</h2><span id="device-count">Scan to discover devices</span></div>
+          <div class="device-tools">
+            <label class="device-search"><span>Search devices</span><input id="device-search" type="search" placeholder="IP, MAC, manufacturer, or OS" autocomplete="off"></label>
+            <div class="pagination"><button id="previous-page">Previous</button><span id="page-label">Page 1 of 1</span><button id="next-page">Next</button></div>
+          </div>
+        </div>
+        <div class="device-table-wrap">
+          <table class="device-table">
+            <thead><tr><th>View</th><th>Spoof</th><th>Device details</th><th>Speed (kbps)</th><th>Traffic mode</th><th>Status</th></tr></thead>
+            <tbody id="device-rows"><tr><td colspan="6">Scan the lab network to populate this table.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel feed">
+        <div class="feed-title">
+          <div><h2>Stored traffic</h2><span id="log-count">0 stored events</span></div>
+          <div class="log-actions"><button id="pause-feed">Pause view</button><a id="export-csv" class="button-link" href="/api/logs/export.csv">Export filtered CSV</a><button id="clear-logs">Clear logs</button></div>
+        </div>
+        <p class="selected-log-label" id="selected-log-label">Select View beside a device to display only its traffic.</p>
+        <p class="hint protocol-summary" id="protocols">—</p>
+        <div class="log-filters" aria-label="Stored traffic filters">
+          <label>Protocol<select id="protocol-filter"><option value="">All protocols</option></select></label>
+          <label>Source or destination IP<input id="ip-filter" type="text" inputmode="decimal" placeholder="Any IP address" autocomplete="off"></label>
+          <label>Domain<input id="domain-filter" type="search" placeholder="Contains domain" autocomplete="off"></label>
+          <label>Direction<select id="direction-filter"><option value="">Any direction</option><option value="sent">Uploaded / sent</option><option value="received">Downloaded / received</option></select></label>
+          <label>From<input id="start-filter" type="datetime-local"></label>
+          <label>To<input id="end-filter" type="datetime-local"></label>
+          <button id="clear-filters" type="button">Clear filters</button>
+        </div>
+        <div class="pagination log-pagination"><button id="previous-log-page">Previous</button><span id="log-page-label">Page 1 of 1</span><button id="next-log-page">Next</button></div>
+        <div class="table-wrap"><table><colgroup><col class="col-time"><col class="col-direction"><col class="col-protocol"><col class="col-domain"><col class="col-address"><col class="col-address"><col class="col-bytes"></colgroup><thead><tr><th>Time</th><th>Direction</th><th>Protocol</th><th>Website / domain</th><th>Source</th><th>Destination</th><th>Bytes</th></tr></thead><tbody id="events"><tr><td colspan="7">Select a device above.</td></tr></tbody></table></div>
+      </section>
+    </main>
+    <footer>Operate only on your approved, consented CS3001 network lab.</footer>
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script><script src="/app.js?v=18"></script>
+  </body>
+</html>
