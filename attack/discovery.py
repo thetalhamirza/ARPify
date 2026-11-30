@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import re
+import subprocess
 from dataclasses import asdict, dataclass
 from typing import Iterable
 
@@ -15,22 +17,74 @@ class Host:
     mac: str
 
 
+def interface_address(interface: str) -> str:
+    """Resolve an interface IPv4 address without relying solely on Scapy's cache."""
+    scapy_address = get_if_addr(interface)
+    if scapy_address and scapy_address != "0.0.0.0":
+        return scapy_address
+    try:
+        result = subprocess.run(
+            ["ifconfig", interface], text=True, capture_output=True, check=True, timeout=3,
+        )
+        match = re.search(r"^\s*inet\s+(?:addr:)?([0-9.]+)", result.stdout, re.MULTILINE)
+        if match and match.group(1) != "0.0.0.0":
+            return match.group(1)
+    except (FileNotFoundError, subprocess.SubprocessError):
+        pass
+    try:
+        result = subprocess.run(
+            ["ip", "-o", "-4", "address", "show", "dev", interface],
+            text=True, capture_output=True, check=True, timeout=3,
+        )
+        match = re.search(r"\binet\s+([0-9.]+)/[0-9]+", result.stdout)
+        if match:
+            return match.group(1)
+    except (FileNotFoundError, subprocess.SubprocessError):
+        pass
+    raise ValueError(f"No usable IPv4 address is active on {interface}.")
+
+
 def default_subnet(interface: str, prefix: int = 24) -> str:
     """Return a conservative local subnet for a selected interface.
 
     Pass --network explicitly when the lab does not use a /24 network.
     """
-    address = ipaddress.ip_address(get_if_addr(interface))
+    address = ipaddress.ip_address(interface_address(interface))
     return str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
 
 
-def discover(network: str, interface: str | None = None, timeout: float = 2.0) -> list[Host]:
+def discover(
+    network: str, interface: str | None = None, timeout: float = 2.0,
+    source_ip: str | None = None,
+) -> list[Host]:
     """ARP-scan *network* and return deduplicated live IP/MAC pairs."""
     if interface is None:
         interface = conf.iface
-    request = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(pdst=network)
-    answered, _ = srp(request, iface=interface, timeout=timeout, verbose=False)
-    found = {reply.psrc: Host(ip=reply.psrc, mac=reply.hwsrc.lower()) for _, reply in answered}
+    target_network = ipaddress.ip_network(network, strict=False)
+    local_ip = ipaddress.ip_address(source_ip or interface_address(str(interface)))
+    if local_ip not in target_network:
+        raise ValueError(
+            f"{target_network} is not the local IPv4 network for {interface} ({local_ip})."
+        )
+    # Large Wi-Fi subnets lose replies when thousands of ARP requests are sent
+    # as one burst. Scan at most a /24 at a time, pace frames slightly, and retry
+    # each chunk once. Explicit psrc also avoids stale Scapy route-cache lookups.
+    chunk_prefix = max(target_network.prefixlen, 24)
+    chunks = (
+        list(target_network.subnets(new_prefix=chunk_prefix))
+        if target_network.prefixlen < chunk_prefix else [target_network]
+    )
+    found: dict[str, Host] = {}
+    for chunk in chunks:
+        request = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(
+            pdst=str(chunk), psrc=str(local_ip),
+        )
+        answered, _ = srp(
+            request, iface=interface, timeout=timeout, retry=1,
+            inter=0.002, verbose=False,
+        )
+        for _, reply in answered:
+            found[reply.psrc] = Host(ip=reply.psrc, mac=reply.hwsrc.lower())
     return [found[ip] for ip in sorted(found, key=lambda value: tuple(map(int, value.split("."))))]
 
 

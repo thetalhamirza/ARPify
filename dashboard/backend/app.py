@@ -526,9 +526,11 @@ def scan_lab():
         parsed_network = ipaddress.ip_network(str(network), strict=False)
         if parsed_network.version != 4:
             raise ValueError
-        interface_network = interface_ipv4_network(interface).network
-        require_allowed_network(parsed_network, interface_network)
-        discovered = discover(str(parsed_network), interface)
+        detected_interface = interface_ipv4_network(interface)
+        require_allowed_network(parsed_network, detected_interface.network)
+        discovered = discover(
+            str(parsed_network), interface, source_ip=str(detected_interface.ip),
+        )
         hostnames = resolve_hostnames([host.ip for host in discovered])
         hosts = []
         for host in discovered:
