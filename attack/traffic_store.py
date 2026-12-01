@@ -56,7 +56,7 @@ def traffic_stats(
     since_timestamp: str, victim: str | None = None, include_demo: bool = False,
 ) -> tuple[int, dict[str, int]]:
     with connect() as connection:
-        demo_clause = "" if include_demo else " AND session_id != 'demo'"
+        demo_clause = "" if include_demo else " AND session_id NOT LIKE 'demo%'"
         if victim:
             rows = connection.execute(
                 """SELECT protocol, COUNT(*) AS count FROM traffic_events
@@ -79,8 +79,8 @@ def device_statistics(
 ) -> dict[str, Any]:
     """Return per-address byte rates, totals, protocols, and chart buckets."""
     with connect() as connection:
-        demo_clause = "" if include_demo else " WHERE session_id != 'demo'"
-        recent_where = " WHERE timestamp >= ?" + ("" if include_demo else " AND session_id != 'demo'")
+        demo_clause = "" if include_demo else " WHERE session_id NOT LIKE 'demo%'"
+        recent_where = " WHERE timestamp >= ?" + ("" if include_demo else " AND session_id NOT LIKE 'demo%'")
         totals = connection.execute(
             """SELECT src, dst, SUM(size) AS bytes FROM traffic_events
                """ + demo_clause + " GROUP BY src, dst"
@@ -138,7 +138,7 @@ def _event_filter(
     clauses: list[str] = []
     parameters: list[Any] = []
     if not include_demo:
-        clauses.append("session_id != 'demo'")
+        clauses.append("session_id NOT LIKE 'demo%'")
     if victim:
         clauses.append("(src = ? OR dst = ?)")
         parameters.extend((victim, victim))

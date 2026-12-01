@@ -44,6 +44,8 @@ except ValueError as error:
 if not 1 <= DASHBOARD_PORT <= 65535:
     raise RuntimeError("ARPIFY_DASHBOARD_PORT must be between 1 and 65535.")
 demo_mode = False
+DEMO_GATEWAY = "10.10.0.1"
+DEMO_DEVICES = {f"10.10.0.{20 + number}" for number in range(1, 16)}
 
 
 def configured_lab_networks() -> list[ipaddress.IPv4Network]:
@@ -281,6 +283,113 @@ manager = DeviceSessionManager()
 atexit.register(manager.stop_all)
 
 
+@dataclass
+class DemoDeviceRuntime:
+    """A harmless dashboard-only counterpart to a real device session."""
+
+    victim: str
+    mac: str
+    gateway: str = DEMO_GATEWAY
+    mode: str = "allow"
+    rate_kbps: int = 800
+    started_at: datetime | None = None
+
+
+class DemoSessionManager:
+    """Simulate the real session API without touching interfaces or packet filters."""
+
+    def __init__(self) -> None:
+        self.devices: dict[str, DemoDeviceRuntime] = {}
+        self.lock = threading.RLock()
+        self.tick = 0
+
+    @staticmethod
+    def _status(runtime: DemoDeviceRuntime) -> dict:
+        return {
+            "victim": runtime.victim, "mac": runtime.mac, "gateway": runtime.gateway,
+            "interface": "demo", "running": True, "enforcement": "simulated",
+            "mode": runtime.mode, "rate_kbps": runtime.rate_kbps,
+            "started_at": runtime.started_at.isoformat() if runtime.started_at else None,
+            "timeout_seconds": SESSION_TIMEOUT_SECONDS,
+        }
+
+    def start(self, victim: str, mac: str = "") -> dict:
+        if victim not in DEMO_DEVICES:
+            raise ValueError("That address is not a demo device.")
+        with self.lock:
+            runtime = self.devices.get(victim)
+            if runtime is None:
+                runtime = DemoDeviceRuntime(
+                    victim=victim, mac=mac, started_at=datetime.now(timezone.utc),
+                )
+                self.devices[victim] = runtime
+            return self._status(runtime)
+
+    def stop(self, victim: str) -> dict:
+        with self.lock:
+            self.devices.pop(victim, None)
+        return {"victim": victim, "running": False}
+
+    def stop_all(self) -> None:
+        with self.lock:
+            self.devices.clear()
+
+    def apply_control(self, victim: str, mode: str, rate_kbps: int) -> dict:
+        if mode == "throttle":
+            mode = "limit"
+        if mode not in {"allow", "limit", "block"}:
+            raise ValueError("mode must be allow, limit, or block")
+        if rate_kbps < 1 or rate_kbps > 1_000_000:
+            raise ValueError("rate_kbps must be between 1 and 1000000 kbps")
+        with self.lock:
+            runtime = self.devices.get(victim)
+            if runtime is None:
+                raise ValueError(f"Start spoofing {victim} before changing its traffic controls.")
+            runtime.mode, runtime.rate_kbps = mode, rate_kbps
+            return self._status(runtime)
+
+    def status(self) -> dict[str, dict]:
+        with self.lock:
+            return {victim: self._status(runtime) for victim, runtime in self.devices.items()}
+
+    def generate_traffic(self) -> None:
+        """Add one second of per-device traffic that reflects the selected control."""
+        with self.lock:
+            runtimes = list(self.devices.values())
+            self.tick += 1
+            tick = self.tick
+        if not runtimes:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        protocols = ("TCP", "UDP", "ICMP")
+        domains = ("portal.lab.example", "updates.demo.example", "video.lab.example", "")
+        with connect() as database:
+            for runtime in runtimes:
+                if runtime.mode == "block":
+                    continue
+                device_number = int(runtime.victim.rsplit(".", 1)[1]) - 20
+                if runtime.mode == "limit":
+                    # Keep both displayed directions safely below the configured kbps ceiling.
+                    directional_bytes = max(1, int(runtime.rate_kbps * 1000 / 8 * 0.75))
+                    upload_bytes = download_bytes = directional_bytes
+                else:
+                    upload_bytes = 18_000 + ((tick * 7_919 + device_number * 3_571) % 65_000)
+                    download_bytes = 28_000 + ((tick * 11_503 + device_number * 5_113) % 110_000)
+                for outgoing, size in ((True, upload_bytes), (False, download_bytes)):
+                    add_event(database, {
+                        "session_id": f"demo:{runtime.victim}", "timestamp": now,
+                        "src": runtime.victim if outgoing else DEMO_GATEWAY,
+                        "dst": DEMO_GATEWAY if outgoing else runtime.victim,
+                        "protocol": protocols[(tick + device_number + int(outgoing)) % len(protocols)],
+                        "size": size, "direction": "sent" if outgoing else "received",
+                        "domain": domains[(tick + device_number) % len(domains)],
+                        "summary": "Simulated live demo traffic",
+                    })
+
+
+demo_manager = DemoSessionManager()
+
+
 def valid_ipv4(value: object, label: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"A valid {label} IPv4 address is required.")
@@ -408,11 +517,26 @@ def device_identity(hostname: str, mac: str) -> dict[str, str]:
 def snapshot() -> dict:
     since = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
     packets_per_second, protocols = traffic_stats(since, include_demo=demo_mode)
-    devices = manager.status()
+    devices = demo_manager.status() if demo_mode else manager.status()
     history_since = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
     analytics = device_statistics(
         history_since, include_demo=demo_mode, rate_since_timestamp=since, rate_seconds=1,
     )
+    if demo_mode:
+        # Reflect controls immediately even if an event from the preceding one-second
+        # rate window is still stored. This also guarantees the displayed demo speed
+        # never rounds above the selected limit.
+        for victim in DEMO_DEVICES:
+            rates = analytics["devices"].get(victim)
+            runtime = devices.get(victim)
+            if rates is None:
+                continue
+            if runtime is None or runtime["mode"] == "block":
+                rates["upload_bps"] = rates["download_bps"] = 0
+            elif runtime["mode"] == "limit":
+                ceiling = runtime["rate_kbps"] * 1000 / 8 * 0.95
+                rates["upload_bps"] = min(rates["upload_bps"], ceiling)
+                rates["download_bps"] = min(rates["download_bps"], ceiling)
     return {
         "packets_per_second": packets_per_second,
         "protocols": protocols,
@@ -469,7 +593,7 @@ def device_logs():
         return jsonify({"error": "Invalid page number."}), 400
     since = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
     pps, protocols = traffic_stats(since, victim, include_demo=demo_mode)
-    total = event_count(victim)
+    total = event_count(victim, include_demo=demo_mode)
     filters = {"victim": victim, "protocol": protocol or None, "address": address or None,
                "domain": domain or None, "direction": direction or None, "start": start or None, "end": end or None}
     filtered = event_count(**filters, include_demo=demo_mode)
@@ -523,6 +647,7 @@ def scan_lab():
     try:
         interface = valid_interface(interface)
         demo_mode = False
+        demo_manager.stop_all()
         parsed_network = ipaddress.ip_network(str(network), strict=False)
         if parsed_network.version != 4:
             raise ValueError
@@ -550,6 +675,8 @@ def start_device(victim: str):
     body = request.get_json(silent=True) or {}
     try:
         victim = valid_ipv4(victim, "victim")
+        if demo_mode:
+            return jsonify(demo_manager.start(victim, str(body.get("mac", ""))))
         demo_mode = False
         gateway = valid_ipv4(body.get("gateway"), "gateway")
         interface = str(body.get("interface", "")).strip()
@@ -575,6 +702,8 @@ def start_device(victim: str):
 def stop_device(victim: str):
     try:
         victim = valid_ipv4(victim, "victim")
+        if demo_mode and victim in DEMO_DEVICES:
+            return jsonify(demo_manager.stop(victim))
         return jsonify(manager.stop(victim))
     except (ValueError, RuntimeError) as error:
         return jsonify({"error": str(error)}), 400
@@ -590,6 +719,10 @@ def control_device(victim: str):
     body = request.get_json(silent=True) or {}
     try:
         victim = valid_ipv4(victim, "victim")
+        if demo_mode and victim in DEMO_DEVICES:
+            return jsonify(demo_manager.apply_control(
+                victim, str(body.get("mode", "allow")), int(body.get("rate_kbps", 800))
+            ))
         return jsonify(manager.apply_control(
             victim, str(body.get("mode", "allow")), int(body.get("rate_kbps", 800))
         ))
@@ -605,6 +738,7 @@ def control_device(victim: str):
 @app.post("/api/sessions/stop-all")
 def stop_all_sessions():
     manager.stop_all()
+    demo_manager.stop_all()
     return jsonify({"stopped": True})
 
 
@@ -630,9 +764,12 @@ def log_filters(require_victim: bool = True) -> dict:
 def seed_demo():
     """Create deterministic, harmless dashboard-only sample data for a classroom demo."""
     global demo_mode
+    manager.stop_all()
+    demo_manager.stop_all()
     clear_events()
     demo_mode = True
-    base = datetime.now(timezone.utc)
+    # Keep seeded history outside the live rate window. Unchecked devices stay at zero.
+    base = datetime.now(timezone.utc) - timedelta(seconds=2)
     protocols = ("TCP", "UDP", "ICMP")
     domains = ("portal.lab.example", "updates.demo.example", "video.lab.example", "")
     with connect() as database:
@@ -641,19 +778,22 @@ def seed_demo():
                 device = f"10.10.0.{20 + number}"
                 outgoing = (second + number) % 3 != 0
                 add_event(database, {"session_id": "demo", "timestamp": (base - timedelta(seconds=59-second)).isoformat(),
-                    "src": device if outgoing else "10.10.0.1", "dst": "10.10.0.1" if outgoing else device,
+                    "src": device if outgoing else DEMO_GATEWAY, "dst": DEMO_GATEWAY if outgoing else device,
                     "protocol": protocols[(second + number) % len(protocols)], "size": 128 + ((second * 37 + number * 61) % 1400),
                     "direction": "sent" if outgoing else "received", "domain": domains[(second + number) % len(domains)],
                     "summary": "Seeded dashboard demo event"})
     hosts = [{"ip": f"10.10.0.{20 + number}", "mac": f"02:00:00:00:00:{number:02x}",
               "hostname": f"demo-device-{number:02d}", "name": f"demo-device-{number:02d}",
-              "manufacturer": "ARPify demo", "os": "Demo device", "identity_note": "Seeded data"}
+              "manufacturer": "ARPify demo", "os": "Demo device", "identity_note": "Simulated device",
+              "demo": True}
              for number in range(1, 16)]
-    return jsonify({"hosts": hosts, "gateway": "10.10.0.1"})
+    return jsonify({"hosts": hosts, "gateway": DEMO_GATEWAY})
 
 
 def broadcaster() -> None:
     while True:
+        if demo_mode:
+            demo_manager.generate_traffic()
         socketio.emit("dashboard_update", snapshot())
         socketio.sleep(1)
 

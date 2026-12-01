@@ -44,7 +44,7 @@ The physical test is intentionally explicit: identify the hotspot interface and 
 
 ### Ten-minute classroom demo
 
-Use **Load demo mode** to seed 15 simulated devices and one minute of synthetic traffic. It starts no scanners, captures, spoofers, or network controls; the device switches are disabled for this seeded data. It is suitable for walking through filtering, pagination, exports, protocol bars, and traffic charts before demonstrating the consented lab flow.
+Use **Load demo mode** to seed 15 simulated devices and one minute of synthetic traffic. Demo mode performs no network actions, but mirrors the real controls: enable **Spoof** to start live synthetic traffic for a device, select **View** to isolate that device's feed, then apply Allow, Limit, or Block. Limit keeps each displayed direction below the selected kbps rate, while Block stops new simulated traffic.
 
 ### Traffic controls
 
