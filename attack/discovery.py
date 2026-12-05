@@ -5,6 +5,7 @@ import argparse
 import ipaddress
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from typing import Iterable
 
@@ -15,6 +16,48 @@ from scapy.all import ARP, Ether, conf, get_if_addr, srp  # type: ignore
 class Host:
     ip: str
     mac: str
+
+
+MAC_PATTERN = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
+MAX_SCAN_WORKERS = 4
+
+
+def cached_neighbors(network: ipaddress.IPv4Network, interface: str) -> list[Host]:
+    """Return valid neighbors already learned by the OS on the selected interface.
+
+    macOS Wi-Fi can expose peers through its ARP table even when a BPF/Scapy
+    socket does not receive the corresponding raw ARP replies.
+    """
+    candidates: list[tuple[list[str], re.Pattern[str]]] = [
+        (["arp", "-an"], re.compile(
+            r"\((?P<ip>[0-9.]+)\) at (?P<mac>[0-9a-fA-F:]+) on (?P<iface>\S+)"
+        )),
+        (["ip", "-4", "neigh", "show", "dev", interface], re.compile(
+            r"^(?P<ip>[0-9.]+).*\blladdr (?P<mac>[0-9a-fA-F:]+)"
+        )),
+    ]
+    found: dict[str, Host] = {}
+    for command, pattern in candidates:
+        try:
+            result = subprocess.run(
+                command, text=True, capture_output=True, check=False, timeout=3,
+            )
+        except (FileNotFoundError, subprocess.SubprocessError):
+            continue
+        for line in result.stdout.splitlines():
+            match = pattern.search(line)
+            if not match or (match.groupdict().get("iface") not in (None, interface)):
+                continue
+            ip, mac = match.group("ip"), match.group("mac").lower()
+            try:
+                address = ipaddress.IPv4Address(ip)
+            except ipaddress.AddressValueError:
+                continue
+            if address in network and MAC_PATTERN.fullmatch(mac) and mac != "ff:ff:ff:ff:ff:ff":
+                found[ip] = Host(ip=ip, mac=mac)
+        if found:
+            break
+    return list(found.values())
 
 
 def interface_address(interface: str) -> str:
@@ -74,17 +117,34 @@ def discover(
         list(target_network.subnets(new_prefix=chunk_prefix))
         if target_network.prefixlen < chunk_prefix else [target_network]
     )
-    found: dict[str, Host] = {}
-    for chunk in chunks:
+    found = {
+        host.ip: host for host in cached_neighbors(target_network, str(interface))
+        if host.ip != str(local_ip)
+    }
+    cached_ips = tuple(found)
+
+    def scan_chunk(chunk: ipaddress.IPv4Network) -> list[Host]:
         request = Ether(dst="ff:ff:ff:ff:ff:ff") / ARP(
             pdst=str(chunk), psrc=str(local_ip),
         )
         answered, _ = srp(
-            request, iface=interface, timeout=timeout, retry=1,
+            request, iface=interface, timeout=timeout,
+            retry=0 if any(ipaddress.IPv4Address(ip) in chunk for ip in cached_ips) else 1,
             inter=0.002, verbose=False,
         )
-        for _, reply in answered:
-            found[reply.psrc] = Host(ip=reply.psrc, mac=reply.hwsrc.lower())
+        return [Host(ip=reply.psrc, mac=reply.hwsrc.lower()) for _, reply in answered]
+
+    # A /24 or smaller is already sent as one parallel ARP batch. Only larger
+    # approved networks benefit from concurrent /24 chunks; cap workers so Wi-Fi
+    # and BPF sockets are not flooded.
+    if len(chunks) == 1:
+        results = [scan_chunk(chunks[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(MAX_SCAN_WORKERS, len(chunks))) as executor:
+            results = executor.map(scan_chunk, chunks)
+    for hosts in results:
+        for host in hosts:
+            found[host.ip] = host
     return [found[ip] for ip in sorted(found, key=lambda value: tuple(map(int, value.split("."))))]
 
 

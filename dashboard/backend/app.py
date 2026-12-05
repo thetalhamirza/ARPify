@@ -38,6 +38,12 @@ app = Flask(__name__, static_folder=str(FRONTEND_DIR), static_url_path="")
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 SESSION_TIMEOUT_SECONDS = max(60, int(os.environ.get("ARPIFY_SESSION_TIMEOUT_SECONDS", "600")))
 try:
+    MAX_DEVICE_SESSIONS = int(os.environ.get("ARPIFY_MAX_DEVICE_SESSIONS", "1000"))
+except ValueError as error:
+    raise RuntimeError("ARPIFY_MAX_DEVICE_SESSIONS must be a whole number.") from error
+if not 1 <= MAX_DEVICE_SESSIONS <= 7000:
+    raise RuntimeError("ARPIFY_MAX_DEVICE_SESSIONS must be between 1 and 7000.")
+try:
     DASHBOARD_PORT = int(os.environ.get("ARPIFY_DASHBOARD_PORT", "5050"))
 except ValueError as error:
     raise RuntimeError("ARPIFY_DASHBOARD_PORT must be a valid TCP port number.") from error
@@ -114,7 +120,12 @@ class DeviceSessionManager:
 
     def _free_slot(self) -> int:
         used = {runtime.slot for runtime in self.devices.values()}
-        return next(slot for slot in range(1, 201) if slot not in used)
+        try:
+            return next(slot for slot in range(1, MAX_DEVICE_SESSIONS + 1) if slot not in used)
+        except StopIteration as error:
+            raise RuntimeError(
+                f"The maximum of {MAX_DEVICE_SESSIONS} simultaneous device sessions is active."
+            ) from error
 
     def _enable_forwarding_if_needed(self) -> None:
         if self.devices or self.original_forwarding is not None:

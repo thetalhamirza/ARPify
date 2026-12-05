@@ -36,6 +36,9 @@
           <div><h2>Discovered devices</h2><span id="device-count">Scan to discover devices</span></div>
           <div class="device-tools">
             <label class="device-search"><span>Search devices</span><input id="device-search" type="search" placeholder="IP, MAC, manufacturer, or OS" autocomplete="off"></label>
+            <button id="select-all-spoof" type="button" hidden>Select all Spoof</button>
+            <div id="limit-all-controls" class="bulk-control" hidden><input id="limit-all-rate" type="number" min="1" max="1000000" value="800" aria-label="Limit all speed in kilobits per second" title="Speed in kbps"><button id="limit-all" type="button">Limit all (kbps)</button></div>
+            <button id="block-all" class="danger" type="button" hidden>Block all</button>
             <div class="pagination"><button id="previous-page">Previous</button><span id="page-label">Page 1 of 1</span><button id="next-page">Next</button></div>
           </div>
         </div>

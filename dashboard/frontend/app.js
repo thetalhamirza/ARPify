@@ -4,8 +4,14 @@ const deviceRows = $("#device-rows"), protocolFilter = $("#protocol-filter"), ip
 const domainFilter = $("#domain-filter"), directionFilter = $("#direction-filter");
 const startFilter = $("#start-filter"), endFilter = $("#end-filter"), deviceSearch = $("#device-search");
 const PAGE_SIZE = 10;
+// Set any of these to false to hide that bulk-action control.
+const SHOW_SELECT_ALL_SPOOF = false;
+const SHOW_LIMIT_ALL = false;
+const SHOW_BLOCK_ALL = false;
+const selectAllSpoofButton = $("#select-all-spoof");
+const limitAllControls = $("#limit-all-controls"), limitAllRate = $("#limit-all-rate"), limitAllButton = $("#limit-all"), blockAllButton = $("#block-all");
 let hosts = [], sessions = {}, selectedVictim = null, page = 1, logPage = 1, logPages = 1;
-let feedPaused = false, logRequestInFlight = false, detectedNetwork = "", analytics = {devices:{},history:[]}, demoMode = false;
+let feedPaused = false, logRequestInFlight = false, detectedNetwork = "", analytics = {devices:{},history:[]}, demoMode = false, bulkControlInFlight = false;
 const preferences = new Map();
 const pendingStarts = new Set();
 
@@ -22,6 +28,11 @@ function renderDevices() {
   const matches=matchingHosts(), pages=Math.max(1,Math.ceil(matches.length/PAGE_SIZE)); page=Math.min(Math.max(1,page),pages);
   $("#page-label").textContent=`Page ${page} of ${pages}`; $("#previous-page").disabled=page<=1; $("#next-page").disabled=page>=pages;
   $("#device-count").textContent=hosts.length?`${matches.length} of ${hosts.length} devices · maximum 10 per page`:"Scan the approved lab or load demo mode.";
+  selectAllSpoofButton.hidden=!SHOW_SELECT_ALL_SPOOF;
+  selectAllSpoofButton.disabled=!gatewaySelect.value||!hosts.some(host=>host.ip!==gatewaySelect.value&&!sessions[host.ip]?.running&&!pendingStarts.has(host.ip));
+  const hasRunning=Object.values(sessions).some(runtime=>runtime.running);
+  limitAllControls.hidden=!SHOW_LIMIT_ALL;limitAllButton.disabled=!hasRunning||bulkControlInFlight;limitAllRate.disabled=bulkControlInFlight;
+  blockAllButton.hidden=!SHOW_BLOCK_ALL;blockAllButton.disabled=!hasRunning||bulkControlInFlight;
   const visible=matches.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE), gateway=gatewaySelect.value;
   if(!visible.length){deviceRows.innerHTML='<tr><td colspan="7">No devices to display.</td></tr>';return;}
   deviceRows.innerHTML=visible.map(host=>{const runtime=sessions[host.ip], pref=preference(host.ip), running=Boolean(runtime?.running), starting=pendingStarts.has(host.ip), mode=runtime?.mode||pref.mode, rate=pref.dirty?pref.rate:(runtime?.rate_kbps??pref.rate), isGateway=host.ip===gateway, stats=analytics.devices?.[host.ip]||{};
@@ -33,18 +44,31 @@ function bindDeviceRow(row) {
   row.querySelector('[data-action="view"]').addEventListener("change",()=>selectVictim(ip,host));
   row.querySelector('[data-action="spoof"]').addEventListener("change",async event=>{
     const starting=event.currentTarget.checked;
-    if(starting&&!gatewaySelect.value){event.currentTarget.checked=false;event.currentTarget.disabled=false;return message("Choose a gateway before starting a session.",true);}
-    if(starting){pendingStarts.add(ip);selectVictim(ip,host);message(`Starting spoofing session for ${ip} …`);renderDevices();}
-    try { const gatewayHost=hosts.find(item=>item.ip===gatewaySelect.value); const response=await fetch(`/api/devices/${encodeURIComponent(ip)}/${starting?"start":"stop"}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({interface:interfaceInput.value,gateway:gatewaySelect.value,mac:host.mac,gateway_mac:gatewayHost?.mac||""})}); const data=await jsonResponse(response);
-      if(!response.ok){return message(data.error||"Session update failed.",true);}
-      if(starting)sessions[ip]=data;else delete sessions[ip]; if(!selectedVictim)selectVictim(ip,host); message(starting?(demoMode?`Simulated spoofing started for ${ip}.`:`Spoofing started for ${ip}.`):(demoMode?`Simulated spoofing stopped for ${ip}.`:`Spoofing stopped and ARP restored for ${ip}.`)); renderDevices();updateSummary();
-    } catch (error) { message(`Session update failed: ${error.message || "dashboard unavailable"}.`,true); } finally { if(starting){pendingStarts.delete(ip);renderDevices();} }
+    await setSpoof(ip,host,starting);
   });
   rateInput.addEventListener("input",()=>{const pref=preference(ip);pref.rate=Number(rateInput.value);pref.dirty=true;});
-  row.querySelector('[data-action="apply-rate"]').addEventListener("click",()=>applyControl(row,ip,"limit",rateInput));
-  row.querySelectorAll('[data-action="mode"]').forEach(box=>box.addEventListener("change",event=>{if(!event.currentTarget.checked){event.currentTarget.checked=true;return;}row.querySelectorAll('[data-action="mode"]').forEach(x=>x.checked=x===event.currentTarget);applyControl(row,ip,event.currentTarget.dataset.mode,rateInput);}));
+  row.querySelector('[data-action="apply-rate"]').addEventListener("click",()=>applyControl(ip,"limit",Number(rateInput.value)));
+  row.querySelectorAll('[data-action="mode"]').forEach(box=>box.addEventListener("change",event=>{if(!event.currentTarget.checked){event.currentTarget.checked=true;return;}row.querySelectorAll('[data-action="mode"]').forEach(x=>x.checked=x===event.currentTarget);applyControl(ip,event.currentTarget.dataset.mode,Number(rateInput.value));}));
 }
-async function applyControl(row,ip,mode,rateInput){const response=await fetch(`/api/devices/${encodeURIComponent(ip)}/control`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode,rate_kbps:Number(rateInput.value)})}),data=await response.json();if(!response.ok)return message(data.error||"Control update failed.",true);sessions[ip]=data;preferences.set(ip,{rate:data.rate_kbps,mode:data.mode,dirty:false});renderDevices();}
+async function setSpoof(ip,host,starting,quiet=false){
+  if(starting&&!gatewaySelect.value){if(!quiet)message("Choose a gateway before starting a session.",true);renderDevices();return false;}
+  if(starting){pendingStarts.add(ip);if(!quiet){selectVictim(ip,host);message(`Starting spoofing session for ${ip} …`);}renderDevices();}
+  try { const gatewayHost=hosts.find(item=>item.ip===gatewaySelect.value); const response=await fetch(`/api/devices/${encodeURIComponent(ip)}/${starting?"start":"stop"}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({interface:interfaceInput.value,gateway:gatewaySelect.value,mac:host.mac,gateway_mac:gatewayHost?.mac||""})}); const data=await jsonResponse(response);
+    if(!response.ok){if(!quiet)message(data.error||"Session update failed.",true);return false;}
+    if(starting)sessions[ip]=data;else delete sessions[ip];if(!selectedVictim)selectVictim(ip,host);if(!quiet)message(starting?(demoMode?`Simulated spoofing started for ${ip}.`:`Spoofing started for ${ip}.`):(demoMode?`Simulated spoofing stopped for ${ip}.`:`Spoofing stopped and ARP restored for ${ip}.`));return true;
+  } catch (error) {if(!quiet)message(`Session update failed: ${error.message||"dashboard unavailable"}.`,true);return false;} finally {if(starting)pendingStarts.delete(ip);renderDevices();updateSummary();}
+}
+async function applyControl(ip,mode,rate,quiet=false){try{const response=await fetch(`/api/devices/${encodeURIComponent(ip)}/control`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode,rate_kbps:rate})}),data=await jsonResponse(response);if(!response.ok){if(!quiet)message(data.error||"Control update failed.",true);return false;}sessions[ip]=data;preferences.set(ip,{rate:data.rate_kbps,mode:data.mode,dirty:false});if(!quiet)renderDevices();return true;}catch(error){if(!quiet)message(`Control update failed: ${error.message||"dashboard unavailable"}.`,true);return false;}}
+async function applyControlToAll(mode){
+  const targets=Object.entries(sessions).filter(([,runtime])=>runtime.running);
+  if(!targets.length)return;
+  const limit=Number(limitAllRate.value);
+  if(mode==="limit"&&(!Number.isInteger(limit)||limit<1||limit>1000000)){message("Enter a whole-number limit between 1 and 1000000 kbps.",true);limitAllRate.focus();return;}
+  bulkControlInFlight=true;renderDevices();message(`${mode==="limit"?`Limiting all active devices to ${limit} kbps`:`Blocking all active devices`} …`);
+  const results=await Promise.all(targets.map(([ip,runtime])=>applyControl(ip,mode,mode==="limit"?limit:(runtime.rate_kbps||800),true)));
+  bulkControlInFlight=false;const updated=results.filter(Boolean).length,failed=results.length-updated;
+  message(`${mode==="limit"?`Limited ${updated} device(s) to ${limit} kbps`:`Blocked ${updated} device(s)`}${failed?`; ${failed} failed.`:"."}`,failed>0);renderDevices();
+}
 function selectVictim(ip,host){selectedVictim=ip;logPage=1;$("#selected-log-label").textContent=`Showing stored traffic for ${host.hostname?host.hostname+" · ":""}${ip} (${host.mac}).`;updateSummary();renderDevices();refreshLogs(true);}
 function updateSummary(){const count=Object.values(sessions).filter(x=>x.running).length;$("#active-count").textContent=count;$("#session-status").textContent=count?`${count} ACTIVE DEVICE${count===1?"":"S"}`:"NO ACTIVE DEVICES";$("#selected-device").textContent=selectedVictim||"NONE";}
 function renderAnalytics() {
@@ -57,6 +81,16 @@ async function loadInterfaces(){const response=await fetch("/api/interfaces"),da
 async function detectCurrentNetwork(force=false,announce=false){if(!interfaceInput.value)return false;const response=await fetch(`/api/network?interface=${encodeURIComponent(interfaceInput.value)}`),data=await response.json();if(!response.ok){if(announce)message(data.error||"Could not detect network.",true);return false;}if(force||!networkInput.value||networkInput.value===detectedNetwork)networkInput.value=data.network;detectedNetwork=data.network;if(announce)message(`Detected ${data.network} on ${interfaceInput.value}.`);return true;}
 $("#scan").addEventListener("click",async()=>{if(!networkInput.value&&!await detectCurrentNetwork(true,true))return;message("Scanning the approved lab subnet …");const response=await fetch("/api/discover",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({interface:interfaceInput.value,network:networkInput.value})}),data=await response.json();if(!response.ok)return message(data.error||"Scan failed.",true);demoMode=false;hosts=data.hosts;page=1;gatewaySelect.innerHTML='<option value="">Choose the hotspot gateway</option>'+hosts.map(h=>`<option value="${escapeHtml(h.ip)}">${escapeHtml(h.hostname?`${h.hostname} · `:"")}${escapeHtml(h.ip)} · ${escapeHtml(h.mac)}</option>`).join("");const likely=hosts.find(h=>h.ip.endsWith(".1"));if(likely)gatewaySelect.value=likely.ip;renderDevices();message(`Found ${hosts.length} device(s) in the approved lab.`);});
 $("#demo-mode").addEventListener("click",async()=>{const response=await fetch("/api/demo",{method:"POST"}),data=await response.json();demoMode=true;sessions={};hosts=data.hosts;gatewaySelect.innerHTML=`<option value="${data.gateway}">${data.gateway} · demo gateway</option>`;gatewaySelect.value=data.gateway;selectedVictim=hosts[0].ip;page=1;renderDevices();updateSummary();message("Demo mode loaded. Enable Spoof on any simulated device to generate live traffic and test its controls.");refreshLogs(true);});
+selectAllSpoofButton.addEventListener("click",async()=>{
+  const targets=hosts.filter(host=>host.ip!==gatewaySelect.value&&!sessions[host.ip]?.running&&!pendingStarts.has(host.ip));
+  if(!targets.length)return;
+  selectAllSpoofButton.disabled=true;message(`Starting spoofing for ${targets.length} eligible device(s) …`);
+  const results=await Promise.all(targets.map(host=>setSpoof(host.ip,host,true,true)));
+  const started=results.filter(Boolean).length,failed=results.length-started;
+  message(`Started ${started} device(s)${failed?`; ${failed} failed to start.`:"."}`,failed>0);renderDevices();updateSummary();
+});
+limitAllButton.addEventListener("click",()=>applyControlToAll("limit"));
+blockAllButton.addEventListener("click",()=>applyControlToAll("block"));
 $("#stop-all").addEventListener("click",async()=>{if(!confirm("Stop every active session and send corrective ARP restoration now?"))return;const response=await fetch("/api/sessions/stop-all",{method:"POST"});if(!response.ok)return message("Could not stop all sessions.",true);sessions={};renderDevices();updateSummary();message("All sessions stopped and ARP restoration requested.");});
 interfaceInput.addEventListener("change",()=>detectCurrentNetwork(true,true));gatewaySelect.addEventListener("change",renderDevices);deviceSearch.addEventListener("input",()=>{page=1;renderDevices();});$("#previous-page").addEventListener("click",()=>{page--;renderDevices();});$("#next-page").addEventListener("click",()=>{page++;renderDevices();});$("#pause-feed").addEventListener("click",event=>{feedPaused=!feedPaused;event.currentTarget.textContent=feedPaused?"Resume view":"Pause view";event.currentTarget.classList.toggle("active",feedPaused);if(!feedPaused)refreshLogs(true);});$("#clear-logs").addEventListener("click",async()=>{if(confirm("Clear all stored traffic events? PCAP files remain.")){await fetch("/api/logs/clear",{method:"POST"});refreshLogs(true);}});[protocolFilter,ipFilter,domainFilter,directionFilter,startFilter,endFilter].forEach(input=>input.addEventListener("change",()=>{logPage=1;refreshLogs(true);}));$("#clear-filters").addEventListener("click",()=>{[protocolFilter,ipFilter,domainFilter,directionFilter,startFilter,endFilter].forEach(x=>x.value="");logPage=1;refreshLogs(true);});$("#previous-log-page").addEventListener("click",()=>{if(logPage>1){logPage--;refreshLogs(true);}});$("#next-log-page").addEventListener("click",()=>{if(logPage<logPages){logPage++;refreshLogs(true);}});
 function update(data){sessions=data.devices||{};analytics=data.analytics||analytics;if(demoMode&&!data.demo_mode){demoMode=false;hosts=hosts.filter(host=>!host.demo);if(selectedVictim?.startsWith("10.10.0."))selectedVictim=null;}else{demoMode=Boolean(data.demo_mode);}updateSummary();if(!document.activeElement?.matches?.('[data-action="rate"]'))renderDevices();renderAnalytics();refreshLogs();}

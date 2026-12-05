@@ -19,8 +19,29 @@
 .header-actions,
 .device-tools {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: center;
+}
+
+.bulk-control {
+  display: flex;
+  align-items: center;
+}
+
+.bulk-control[hidden] {
+  display: none;
+}
+
+.bulk-control input {
+  width: 88px;
+  height: 38px;
+  margin: 0;
+}
+
+.bulk-control button {
+  height: 38px;
+  margin-left: -1px;
 }
 
 .setup-fields.multi-setup {
